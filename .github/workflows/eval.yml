@@ -162,4 +162,5 @@ jobs:
         with:
           name: merged
           path: ${{ runner.temp }}/merged/
+          overwrite: true
           retention-days: 30
