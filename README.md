@@ -27,5 +27,7 @@ seed units 200 onward (after the local run's 0–199), 20 shards × 75 seed unit
 - `merge`: verifies every shard, `summarize --primary miai_C` over all shards, uploads `merged`,
   writes the table to the run summary.
 
-Pinned: Viewer daf1e06, Mikiri 05481ce (v2612), harness fb143f0, `libmikiri_c.so` SHA-256 4901ea17… (identical
-to the local run's build on ubuntu-24.04 / g++ 13.3), numpy 2.5.5, riichienv 0.4.12, safetensors 0.8.0.
+Pinned: Viewer daf1e06, Mikiri 05481ce (v2612), harness fb143f0, numpy 2.5.5, riichienv 0.4.12, safetensors 0.8.0.
+
+The runner's build of `libmikiri_c.so` can differ in bytes from the local run's (4901ea17…). All shards use one
+cached build, so they merge without warnings; merging with the local run prints the harness's engine warning.

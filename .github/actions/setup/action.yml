@@ -72,9 +72,14 @@ runs:
     - shell: bash
       run: |
         set -euo pipefail
-        # Same library bytes as the local 400-hanchan run => same engine_sha256 (with AVX-512), so shards can
-        # be merged with each other and with the local run without an engine warning.
-        echo "4901ea1700985c7b4e51e3bb3cba2d0bd6f81504aba93498487b3443a7824248  w/miai-riichi-viewer/mikiri/libmikiri_c.so" | sha256sum -c -
+        # Every shard restores this one cached build, so all shards share one engine_sha256.
+        # The local 400-hanchan run used 4901ea17...; a different value here only means that merging with the
+        # local run prints the harness's engine warning (valid games, not bit-identical replays).
+        got=$(sha256sum w/miai-riichi-viewer/mikiri/libmikiri_c.so | cut -d' ' -f1)
+        echo "libmikiri_c.so sha256 $got" | tee -a "$GITHUB_STEP_SUMMARY"
+        if [ "$got" != 4901ea1700985c7b4e51e3bb3cba2d0bd6f81504aba93498487b3443a7824248 ]; then
+          echo "::warning::libmikiri_c.so differs from the local run's build (4901ea17...)"
+        fi
 
     # ---- model weights from the official Mikiri release v2612. Cached, never uploaded. ----
     - id: model-cache
