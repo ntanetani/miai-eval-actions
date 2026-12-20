@@ -1,0 +1,118 @@
+name: Miai eval setup
+description: >
+  Check the CPU, check out Viewer/Mikiri/harness at pinned commits, restore (or build) the native
+  libraries and the model weights from the cache, verify every SHA-256, and create the harness venv.
+  Nothing here is uploaded: the private harness, the Viewer build and the weights stay on the runner
+  and in this repository's Actions cache.
+inputs:
+  harness-token:
+    description: Read-only token for ntanetani/miai-eval-harness
+    required: true
+  build-if-missing:
+    description: Build the native libraries / download weights on a cache miss (prepare job only)
+    default: "false"
+  require-avx512:
+    default: "true"
+outputs:
+  workers:
+    description: Physical core count (used as --workers)
+    value: ${{ steps.cpu.outputs.workers }}
+runs:
+  using: composite
+  steps:
+    - id: cpu
+      shell: bash
+      env:
+        REQUIRE_AVX512: ${{ inputs.require-avx512 }}
+      run: bash "$GITHUB_ACTION_PATH/../../../scripts/check_cpu.sh"
+
+    - uses: actions/checkout@v4
+      with:
+        repository: ntanetani/miai-riichi-viewer
+        ref: daf1e068aff237218bbc96e0ac6749fa7b226f23
+        path: w/miai-riichi-viewer
+        persist-credentials: false
+    - uses: actions/checkout@v4
+      with:
+        repository: nanomena/mikiri
+        ref: 05481ce19ef2c0ad3bc366204fa2584005a33796   # tag v2612
+        path: w/mikiri
+        persist-credentials: false
+    - uses: actions/checkout@v4
+      with:
+        repository: ntanetani/miai-eval-harness
+        ref: fb143f0532b10070f86fbd431e711623c6a0d98b
+        path: w/miai-eval-harness
+        token: ${{ inputs.harness-token }}
+        persist-credentials: false
+
+    # ---- native libraries (Viewer build, unmodified). Cached, never uploaded as an artifact. ----
+    - id: native-cache
+      uses: actions/cache@v4
+      with:
+        key: native-ubuntu24.04-gxx13-viewer-daf1e06-mikiri-05481ce-v1
+        path: |
+          w/miai-riichi-viewer/mikiri/libmikiri_c.so
+          w/miai-riichi-viewer/mikiri/__init__.py
+          w/miai-riichi-viewer/mikiri/runtime.py
+          w/miai-riichi-viewer/mikiri/mikiri.json
+          w/miai-riichi-viewer/riichi_runtime/game/host/distance_host.so
+          w/miai-riichi-viewer/riichi_runtime/native_files.py
+    - if: steps.native-cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        BUILD: ${{ inputs.build-if-missing }}
+      run: |
+        set -euo pipefail
+        [ "$BUILD" = "true" ] || { echo "::error::native cache missing; run the prepare job first"; exit 1; }
+        cd w/miai-riichi-viewer
+        cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+        cmake --build build --target viewer_native -j"$(nproc)"
+        cmake --install build --prefix .
+    - shell: bash
+      run: |
+        set -euo pipefail
+        # Same library bytes as the local 400-hanchan run => same engine_sha256 (with AVX-512), so shards can
+        # be merged with each other and with the local run without an engine warning.
+        echo "4901ea1700985c7b4e51e3bb3cba2d0bd6f81504aba93498487b3443a7824248  w/miai-riichi-viewer/mikiri/libmikiri_c.so" | sha256sum -c -
+
+    # ---- model weights from the official Mikiri release v2612. Cached, never uploaded. ----
+    - id: model-cache
+      uses: actions/cache@v4
+      with:
+        key: models-2612-00c647ed-e3dc3a42-v1
+        path: w/miai-eval-harness/models/*.safetensors
+    - if: steps.model-cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        BUILD: ${{ inputs.build-if-missing }}
+      run: |
+        set -euo pipefail
+        [ "$BUILD" = "true" ] || { echo "::error::model cache missing; run the prepare job first"; exit 1; }
+        for f in riichi-4p-2612.safetensors riichi-4p-H-2612.safetensors; do
+          curl -fsSL --retry 3 -o "w/miai-eval-harness/models/$f" \
+            "https://github.com/nanomena/mikiri/releases/download/v2612/$f"
+        done
+    - shell: bash
+      run: |
+        set -euo pipefail
+        cd w/miai-eval-harness/models
+        # Stop here if either weight file does not match (the run must not start).
+        printf '%s\n' \
+          "00c647edef44bccef45b5df36ee5f2181fc6070bd26253968461dcb3892bae04  riichi-4p-2612.safetensors" \
+          "e3dc3a42cfdb15eca6837c9053090e36d111e9603b9b308d05cf6581f870c46d  riichi-4p-H-2612.safetensors" \
+          | sha256sum -c -
+        test "$(stat -c %s riichi-4p-2612.safetensors)" = 51487700
+        test "$(stat -c %s riichi-4p-H-2612.safetensors)" = 51487700
+
+    # ---- harness venv (pinned to the local run's versions) ----
+    - shell: bash
+      run: |
+        set -euo pipefail
+        python3.12 --version
+        cd w/miai-eval-harness
+        python3.12 -m venv .venv
+        .venv/bin/pip install -q numpy==2.5.5 riichienv==0.4.12 safetensors==0.8.0 pytest
+        .venv/bin/pip install -q -e . --no-deps
+        echo "MIAI_VIEWER_ROOT=$GITHUB_WORKSPACE/w/miai-riichi-viewer" >> "$GITHUB_ENV"
+        echo "HARNESS=$GITHUB_WORKSPACE/w/miai-eval-harness" >> "$GITHUB_ENV"
