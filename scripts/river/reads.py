@@ -49,7 +49,20 @@ def _gap_patterns():
 
 GAP_PATTERNS = _gap_patterns()
 
+def _low_value(entry):
+    """Is a discard a tile normally cut before an isolated 3-7 (or 2/8)? Returns 'dead_honor' (honor with
+    2+ other copies already visible), 'honor', 'terminal' (1/9), or None."""
+    t = norm(entry["pai"])
+    if t in HONORS:
+        return "dead_honor" if entry.get("seen", 0) >= 2 else "honor"
+    if t[0] in "19":
+        return "terminal"
+    return None
+
+EVIDENCE = ("連続切り", "下位牌の手出しあり", "下位牌のツモ切りのみ", "それ以外のみ", "内側がツモ切り")
+
 def gap_cut(r):
+    entries = r["river"]
     river = pre_river(r)
     honor_riichi = norm(r["riichi_tile"]) in HONORS
     waits = set(r["waits"])
@@ -61,8 +74,22 @@ def gap_cut(r):
                 continue  # a wait tile is already in the own river (furiten): leave these out
             ia = river.index(a) if a in river else None
             ib = river.index(b) if b in river else None
+            evidence = dead = None
             if ia is not None and ib is not None and ia < ib:
-                pattern = "外→内切り" if ib - ia > 1 else "外→内連続切り"
+                pattern = "外→内切り"
+                between = entries[ia + 1:ib]
+                lows = [(e, _low_value(e)) for e in between if _low_value(e)]
+                if entries[ib]["tsumogiri"]:
+                    evidence = "内側がツモ切り"
+                elif not between:
+                    evidence = "連続切り"
+                elif any(not e["tsumogiri"] for e, _ in lows):
+                    evidence = "下位牌の手出しあり"
+                elif lows:
+                    evidence = "下位牌のツモ切りのみ"
+                else:
+                    evidence = "それ以外のみ"
+                dead = any(kind == "dead_honor" for _, kind in lows) and not entries[ib]["tsumogiri"]
             elif ia is not None and ib is not None:
                 pattern = "内→外切り"
             elif ib is not None:
@@ -71,43 +98,29 @@ def gap_cut(r):
                 pattern = "外のみ"
             else:
                 pattern = "どちらもなし"
-            # the user's logic: when the outer tile was cut the player still held an honor
-            # (an honor is cut later, the riichi tile included)
-            later = river[ia + 1:] + [norm(r["riichi_tile"])] if ia is not None else []
-            honor_after = any(t in HONORS for t in later)
-            yield {"orient": orient, "honor": honor_riichi, "pattern": pattern, "honor_after_outer": honor_after,
-                   "outcome": all(t in waits for t in wt)}
+            yield {"orient": orient, "honor": honor_riichi, "pattern": pattern, "evidence": evidence,
+                   "dead_honor_between": bool(dead), "outcome": all(t in waits for t in wt)}
 
 def _is_gap(o):
-    return o["pattern"] in ("外→内切り", "外→内連続切り")
+    return o["evidence"] in ("下位牌の手出しあり", "下位牌のツモ切りのみ")
 
 def group_gap(o):
     head = "字牌切りリーチ" if o["honor"] else "数牌切りリーチ"
-    p = "外→内切りあり" if _is_gap(o) else o["pattern"]
+    p = f"外→内/{o['evidence']}" if o["pattern"] == "外→内切り" else o["pattern"]
     return f"{head}/{p}"
 
 def _gap_extra():
-    extra = {
-        "字牌切りリーチ/外→内（間に他の牌）": lambda o: o["honor"] and o["pattern"] == "外→内切り",
-        "字牌切りリーチ/外→内（連続）": lambda o: o["honor"] and o["pattern"] == "外→内連続切り",
-        "全リーチ/外→内切りあり": _is_gap,
-        "全リーチ/外→内＋外の後に字牌切り": lambda o: _is_gap(o) and o["honor_after_outer"],
-        "全リーチ/外→内＋外の後に字牌なし": lambda o: _is_gap(o) and not o["honor_after_outer"],
-        "全リーチ/どちらもなし": lambda o: o["pattern"] == "どちらもなし",
-        "全リーチ（待ち牌が河にない）": lambda o: True,
-    }
-    for *_, orient in GAP_PATTERNS:
-        extra[f"[{orient}] 字牌切りリーチ/外→内切りあり"] = lambda o, k=orient: o["orient"] == k and o["honor"] and _is_gap(o)
-        extra[f"[{orient}] 字牌切りリーチ/どちらもなし"] = lambda o, k=orient: o["orient"] == k and o["honor"] and o["pattern"] == "どちらもなし"
-        extra[f"[{orient}] 全リーチ/外→内＋外の後に字牌切り"] = lambda o, k=orient: o["orient"] == k and _is_gap(o) and o["honor_after_outer"]
-        extra[f"[{orient}] 全リーチ/どちらもなし"] = lambda o, k=orient: o["orient"] == k and o["pattern"] == "どちらもなし"
+    extra = {f"全リーチ/外→内/{ev}": (lambda o, ev=ev: o["evidence"] == ev) for ev in EVIDENCE}
+    extra["全リーチ/外→内/間に2枚見え字牌"] = lambda o: o["dead_honor_between"]
+    extra["全リーチ/どちらもなし"] = lambda o: o["pattern"] == "どちらもなし"
+    extra["全リーチ（待ち牌が河にない）"] = lambda o: True
     return extra
 
 READS = {
     "gap_cut": {
         "observe": gap_cut, "group": group_gap,
         "outcome": "予想される待ち（例 1→3なら4と7）がすべて当たり牌",
-        "reference": "字牌切りリーチ/どちらもなし",
+        "reference": "全リーチ/どちらもなし",
         "extra_groups": _gap_extra(),
     },
 }
@@ -179,10 +192,12 @@ def gap_report(records, boot=2000, seed=1):
         for o in gap_cut(r):
             o["game"] = r["game"]
             obs.append(o)
-    conds = {
-        "A": (lambda o: o["honor"] and _is_gap(o), lambda o: o["honor"] and o["pattern"] == "どちらもなし"),
-        "B": (lambda o: _is_gap(o) and o["honor_after_outer"], lambda o: o["pattern"] == "どちらもなし"),
-    }
+    none = lambda o: o["pattern"] == "どちらもなし"
+    conds = {f"全リーチ/{ev}": (lambda o, ev=ev: o["evidence"] == ev, none) for ev in EVIDENCE}
+    conds["全リーチ/間に2枚見え字牌（内側手出し）"] = (lambda o: o["dead_honor_between"], none)
+    conds["全リーチ/本物の間隔切り（下位牌が挟まる・内側手出し）"] = (_is_gap, none)
+    conds["字牌切りリーチ/本物の間隔切り"] = (lambda o: o["honor"] and _is_gap(o),
+                                             lambda o: o["honor"] and o["pattern"] == "どちらもなし")
     games = sorted({o["game"] for o in obs})
     gi = {g: i for i, g in enumerate(games)}
     rng = random.Random(seed)
@@ -237,22 +252,22 @@ def gap_report(records, boot=2000, seed=1):
     return {"riichi": len(records), "games": len(games), "conditions": out}
 
 
-def show_gap_report(rep):
-    names = {"A": "A: 字牌切りリーチ＋外→内の間隔切り（基準: 字牌切りリーチでどちらも切っていない）",
-             "B": "B: 外→内の間隔切り＋外の後に字牌を切った（基準: どちらも切っていない全リーチ）"}
-    print(f"リーチ{rep['riichi']}件 / {rep['games']}半荘")
+def show_gap_report(rep, per_pattern=("全リーチ/本物の間隔切り（下位牌が挟まる・内側手出し）",)):
+    print(f"リーチ{rep['riichi']}件 / {rep['games']}半荘。基準 = 同じ色でその2牌をどちらも切っていないリーチ")
+    print("合算（実際の数 / 基準の率から期待される数）")
     for key, c in rep["conditions"].items():
-        print(names[key])
-        for r in c["rows"]:
+        p = c["pooled"]
+        lo, hi = p["ci"]
+        ci = f"[{lo:.2f}–{hi:.2f}]" if lo is not None else "[—]"
+        print(f"  {key:<40} 実際 {p['observed']:>4} / 期待 {p['expected']:7.1f}（n={p['n']:>5}）  比 {p['oe']:.2f} {ci}")
+    for key in per_pattern:
+        print(f"パターン別: {key}")
+        for r in rep["conditions"][key]["rows"]:
             lo, hi = r["ratio_ci"]
             ci = f"[{lo:.2f}–{hi:.2f}]" if lo is not None else "[—]"
             print(f"  {r['pattern']:<9} 条件 {r['k']:>4}/{r['n']:<5} {r['rate'][0]*100 if r['n'] else float('nan'):5.1f}%"
                   f"  基準 {r['ref_k']:>4}/{r['ref_n']:<6} {r['ref_rate'][0]*100 if r['ref_n'] else float('nan'):5.1f}%"
                   f"  比 {r['ratio']:.2f} {ci}")
-        p = c["pooled"]
-        lo, hi = p["ci"]
-        ci = f"[{lo:.2f}–{hi:.2f}]" if lo is not None else "[—]"
-        print(f"  合算: 実際 {p['observed']} / 期待 {p['expected']:.1f}（n={p['n']}）  比 {p['oe']:.2f} {ci}")
 
 
 if __name__ == "__main__":

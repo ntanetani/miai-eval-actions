@@ -99,7 +99,9 @@ def process_game(path, sides):
                 "river": [[] for _ in range(4)],
                 "reach_pending": [False] * 4, "records": [], "last_discard": None,
                 "discards_total": 0,
+                "seen": [0] * 34,  # copies publicly visible: rivers, meld tiles, dora indicators
             }
+            hand["seen"][tid(e["dora_marker"])] += 1
         elif hand is None:
             continue
         elif t == "tsumo":
@@ -109,8 +111,10 @@ def process_game(path, sides):
             hand["tehai"][a].remove(tid(e["pai"]))
             hand["discards_total"] += 1
             entry = {"pai": e["pai"], "tsumogiri": bool(e.get("tsumogiri")), "called": False,
+                     "seen": hand["seen"][tid(e["pai"])],  # other copies visible before this discard
                      "after_riichi": any(r["actor"] == a for r in hand["records"])}
             hand["river"][a].append(entry)
+            hand["seen"][tid(e["pai"])] += 1
             hand["last_discard"] = (a, len(hand["river"][a]) - 1)
             if hand["reach_pending"][a]:
                 hand["reach_pending"][a] = False
@@ -137,6 +141,7 @@ def process_game(path, sides):
             a = e["actor"]
             for x in e["consumed"]:
                 hand["tehai"][a].remove(tid(x))
+                hand["seen"][tid(x)] += 1
             hand["melds"][a] += 1
             hand["open"][a] = True
             if hand["last_discard"]:
@@ -146,11 +151,14 @@ def process_game(path, sides):
             a = e["actor"]
             for x in e["consumed"]:
                 hand["tehai"][a].remove(tid(x))
+                hand["seen"][tid(x)] += 1
             hand["melds"][a] += 1
         elif t == "kakan":
             hand["tehai"][e["actor"]].remove(tid(e["pai"]))
+            hand["seen"][tid(e["pai"])] += 1
         elif t == "dora":
             hand["dora"].append(e["dora_marker"])
+            hand["seen"][tid(e["dora_marker"])] += 1
         elif t == "reach":
             hand["reach_pending"][e["actor"]] = True
         elif t == "hora":
