@@ -1,6 +1,7 @@
 # Miai 4-player hanchan evaluation, sharded over GitHub-hosted runners.
 # AI vs AI on the runner only: no online play, no live assistance, no network code in the harness.
-# Only results (games.jsonl, manifest.json, summary.json, invocations.jsonl, errors/) are uploaded.
+# Only results (games.jsonl, manifest.json, summary.json, invocations.jsonl, errors/, and logs/ when
+# save_logs = all) are uploaded. Logs are AI-vs-AI game records only.
 # Run by hand only (workflow_dispatch); no push/PR trigger, so forks never get the harness token.
 name: miai-eval
 
@@ -22,6 +23,9 @@ on:
       max_minutes:
         description: Stop starting new games after this many minutes (job limit is 6 h)
         default: "320"
+      save_logs:
+        description: Game logs to keep (none / errors / all). "all" also uploads logs/ in each shard artifact
+        default: "errors"
 
 permissions:
   contents: read
@@ -102,7 +106,7 @@ jobs:
           .venv/bin/miai-eval run "${{ inputs.config }}" \
             --seed-offset ${{ matrix.offset }} --num-seeds ${{ matrix.seeds }} \
             --output-dir "$GITHUB_WORKSPACE/results/out" --workers "${{ steps.setup.outputs.workers }}" \
-            --max-minutes ${{ inputs.max_minutes }}
+            --max-minutes ${{ inputs.max_minutes }} --save-logs "${{ inputs.save_logs }}"
           rc=$?
           echo "rc=$rc" >> "$GITHUB_OUTPUT"
           # 0 complete, 3 stopped by --max-minutes (re-run the job to finish); anything else is a failure.
@@ -120,6 +124,7 @@ jobs:
             results/out/invocations.jsonl
             results/out/summary.json
             results/out/errors/
+            results/out/logs/
           overwrite: true
           retention-days: 30
       - if: steps.play.outputs.rc == '3'
