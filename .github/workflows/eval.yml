@@ -27,7 +27,7 @@ on:
         description: Game logs to keep (none / errors / all). "all" also uploads logs/ in each shard artifact
         default: "errors"
       mode:
-        description: play (evaluation games) or analyze (river-reading statistics from earlier runs' logs; plays nothing)
+        description: play (evaluation games), play-extra (same, in its own queue so it can run beside a play run), or analyze (river-reading statistics from earlier runs' logs; plays nothing)
         default: "play"
       analyze_runs:
         description: For mode=analyze, comma-separated run ids whose shard artifacts hold logs/
@@ -37,7 +37,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: miai-eval${{ inputs.mode == 'analyze' && '-analyze' || '' }}
+  group: miai-eval${{ (inputs.mode == 'analyze' || inputs.mode == 'play-extra') && format('-{0}', inputs.mode) || '' }}
   cancel-in-progress: false
 
 jobs:
