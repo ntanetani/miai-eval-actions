@@ -98,7 +98,9 @@ def gap_cut(r):
                 pattern = "外のみ"
             else:
                 pattern = "どちらもなし"
+            inner_tedashi = ib is not None and not entries[ib]["tsumogiri"]
             yield {"orient": orient, "honor": honor_riichi, "pattern": pattern, "evidence": evidence,
+                   "inner_tedashi": inner_tedashi,
                    "dead_honor_between": bool(dead), "outcome": all(t in waits for t in wt)}
 
 def _is_gap(o):
@@ -198,6 +200,14 @@ def gap_report(records, boot=2000, seed=1):
     conds["全リーチ/本物の間隔切り（下位牌が挟まる・内側手出し）"] = (_is_gap, none)
     conds["字牌切りリーチ/本物の間隔切り"] = (lambda o: o["honor"] and _is_gap(o),
                                              lambda o: o["honor"] and o["pattern"] == "どちらもなし")
+    # The comparison a reader actually makes: the inner tile is in the river either way (cut from the hand);
+    # does seeing the outer tile cut first, with a real gap, change the odds of the wait beyond it?
+    inner_only = lambda o: o["pattern"] == "内のみ" and o["inner_tedashi"]
+    conds["内側だけ切った基準/本物の間隔切り"] = (_is_gap, inner_only)
+    conds["内側だけ切った基準/連続切り"] = (lambda o: o["evidence"] == "連続切り", inner_only)
+    conds["内側だけ切った基準/内→外切り（内側手出し）"] = (lambda o: o["pattern"] == "内→外切り" and o["inner_tedashi"], inner_only)
+    conds["内側だけ切った基準/字牌切りリーチの本物の間隔切り"] = (
+        lambda o: o["honor"] and _is_gap(o), lambda o: o["honor"] and inner_only(o))
     games = sorted({o["game"] for o in obs})
     gi = {g: i for i, g in enumerate(games)}
     rng = random.Random(seed)
@@ -252,8 +262,10 @@ def gap_report(records, boot=2000, seed=1):
     return {"riichi": len(records), "games": len(games), "conditions": out}
 
 
-def show_gap_report(rep, per_pattern=("全リーチ/本物の間隔切り（下位牌が挟まる・内側手出し）",)):
-    print(f"リーチ{rep['riichi']}件 / {rep['games']}半荘。基準 = 同じ色でその2牌をどちらも切っていないリーチ")
+def show_gap_report(rep, per_pattern=("全リーチ/本物の間隔切り（下位牌が挟まる・内側手出し）",
+                                     "内側だけ切った基準/本物の間隔切り", "内側だけ切った基準/連続切り")):
+    print(f"リーチ{rep['riichi']}件 / {rep['games']}半荘。基準 = 同じ色でその2牌をどちらも切っていないリーチ"
+          "（「内側だけ切った基準」= 内側の牌だけを手出しで切り、外側は切っていないリーチ）")
     print("合算（実際の数 / 基準の率から期待される数）")
     for key, c in rep["conditions"].items():
         p = c["pooled"]
