@@ -59,9 +59,78 @@ def _low_value(entry):
         return "terminal"
     return None
 
+# ---- "single ryanmen" check (Nozomi, 2026-12-25) ----
+# The predicted wait counts only when the declarer's hand holds the predicted two-tile shape on its own: for
+# 1→3→47 that is one 5 and one 6 of the suit, with no 4 and no 7 of that suit in the hand (so the 56 is not part of a
+# bigger connected block such as 45566 or 334556), and the rest of the hand complete (melds + a pair).
+_SUIT_BASE = {"m": 0, "p": 9, "s": 18}
+
+def _counts(hand):
+    c = [0] * 34
+    for t in hand:
+        n = norm(t)
+        c[TILE_INDEX[n]] += 1
+    return c
+
+TILE_INDEX = {f"{n}{s}": _SUIT_BASE[s] + n - 1 for s in "mps" for n in range(1, 10)}
+TILE_INDEX.update({h: 27 + i for i, h in enumerate("ESWNPFC")})
+
+def _mentsu(c, i, need):
+    while i < 34 and c[i] == 0:
+        i += 1
+    if i == 34:
+        return need == 0
+    if need == 0:
+        return False
+    if c[i] >= 3:
+        c[i] -= 3
+        ok = _mentsu(c, i, need - 1)
+        c[i] += 3
+        if ok:
+            return True
+    if i < 27 and i % 9 <= 6 and c[i + 1] and c[i + 2]:
+        c[i] -= 1; c[i + 1] -= 1; c[i + 2] -= 1
+        ok = _mentsu(c, i, need - 1)
+        c[i] += 1; c[i + 1] += 1; c[i + 2] += 1
+        if ok:
+            return True
+    return False
+
+def _melds_and_pair(c):
+    n = sum(c)
+    if n % 3 != 2:
+        return False
+    for p in range(34):
+        if c[p] >= 2:
+            c[p] -= 2
+            ok = _mentsu(c, 0, (n - 2) // 3)
+            c[p] += 2
+            if ok:
+                return True
+    return False
+
+def single_shape(counts, suit, taatsu):
+    """Is the two-tile shape `taatsu` (ranks) held alone in this suit, with the rest of the hand complete?"""
+    base = _SUIT_BASE[suit]
+    lo, hi = min(taatsu), max(taatsu)
+    if counts[base + lo - 1] != 1 or counts[base + hi - 1] != 1:
+        return False
+    if lo > 1 and counts[base + lo - 2]:
+        return False
+    if hi < 9 and counts[base + hi]:
+        return False
+    c = list(counts)
+    c[base + lo - 1] -= 1; c[base + hi - 1] -= 1
+    return _melds_and_pair(c)
+
+def _taatsu(lo, hi):
+    step = 1 if hi > lo else -1
+    return (lo + 4 * step, lo + 5 * step)
+
 EVIDENCE = ("連続切り", "下位牌の手出しあり", "下位牌のツモ切りのみ", "それ以外のみ", "内側がツモ切り")
 
 def gap_cut(r):
+    counts = _counts(r["hand"])
     entries = r["river"]
     river = pre_river(r)
     honor_riichi = norm(r["riichi_tile"]) in HONORS
@@ -99,8 +168,10 @@ def gap_cut(r):
             else:
                 pattern = "どちらもなし"
             inner_tedashi = ib is not None and not entries[ib]["tsumogiri"]
+            predicted = all(t in waits for t in wt)
+            single = single_shape(counts, s, _taatsu(lo, hi))
             yield {"orient": orient, "honor": honor_riichi, "pattern": pattern, "evidence": evidence,
-                   "inner_tedashi": inner_tedashi,
+                   "inner_tedashi": inner_tedashi, "single": single, "composite": predicted and not single,
                    "dead_honor_between": bool(dead), "outcome": all(t in waits for t in wt)}
 
 def _is_gap(o):
@@ -183,7 +254,7 @@ def show(result):
             ratio = f"  比 {r['ratio_vs_ref']:.2f} [{r['ratio_ci'][0]:.2f}–{r['ratio_ci'][1]:.2f}]"
         print(f"  {r['group']:<34} n={r['n']:>6} {r['rate']*100 if r['n'] else float('nan'):5.1f}% {ci}{ratio}")
 
-def gap_report(records, boot=2000, seed=1):
+def gap_report(records, boot=2000, seed=1, mode="waits"):
     """Per gap-cut pattern: rate under the condition vs its own reference, and a pooled observed/expected ratio
     (expected = each observation's own pattern's reference rate). CIs: Wilson for rates, game-cluster
     bootstrap for ratios. Two conditions:
@@ -193,6 +264,12 @@ def gap_report(records, boot=2000, seed=1):
     for r in records:
         for o in gap_cut(r):
             o["game"] = r["game"]
+            if mode == "single":  # count only a single shape; composite shapes stay in the denominator
+                o["outcome"] = o["single"]
+            elif mode == "single_drop":  # drop riichi whose predicted wait comes from a composite shape
+                if o["composite"]:
+                    continue
+                o["outcome"] = o["single"]
             obs.append(o)
     none = lambda o: o["pattern"] == "どちらもなし"
     conds = {f"全リーチ/{ev}": (lambda o, ev=ev: o["evidence"] == ev, none) for ev in EVIDENCE}
@@ -282,11 +359,33 @@ def show_gap_report(rep, per_pattern=("全リーチ/本物の間隔切り（下�
                   f"  比 {r['ratio']:.2f} {ci}")
 
 
+def shape_counts(records):
+    """How many predicted waits come from a single shape vs a composite shape, per pattern."""
+    tot = defaultdict(lambda: [0, 0, 0])
+    for r in records:
+        for o in gap_cut(r):
+            t = tot[o["orient"]]
+            t[0] += 1
+            t[1] += o["single"]
+            t[2] += o["composite"]
+    print("パターン別の待ちの形（観測数 / 単独形 / 複合形）")
+    for *_, orient in GAP_PATTERNS:
+        n, sg, cp = tot[orient]
+        print(f"  {orient:<9} {n:>7} / 単独 {sg:>5} / 複合 {cp:>5}（予想待ちのうち複合 {cp / (sg + cp) * 100 if sg + cp else 0:.0f}%）")
+    n = sum(v[0] for v in tot.values()); sg = sum(v[1] for v in tot.values()); cp = sum(v[2] for v in tot.values())
+    print(f"  合計      {n:>7} / 単独 {sg:>5} / 複合 {cp:>5}（予想待ちのうち複合 {cp / (sg + cp) * 100:.0f}%）")
+
+
 if __name__ == "__main__":
     records = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
     names = sys.argv[2:] or ["gap_report"]
     for name in names:
         if name == "gap_report":
             show_gap_report(gap_report(records))
+        elif name in ("single", "single_drop"):
+            print({"single": "単独形だけ数える（複合形は母数に残す）", "single_drop": "単独形だけ数える（複合形の立直は母数から外す）"}[name])
+            show_gap_report(gap_report(records, mode=name))
+        elif name == "shape_counts":
+            shape_counts(records)
         else:
             show(analyze(records, name))

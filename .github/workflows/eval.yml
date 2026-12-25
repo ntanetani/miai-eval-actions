@@ -207,6 +207,7 @@ jobs:
           python3 -I scripts/river/extract_riichi.py $dirs > "$out/riichi.jsonl"
           python3 -I scripts/river/reads.py "$out/riichi.jsonl" gap_report | tee "$out/gap_report.txt"
           python3 -I scripts/river/reads.py "$out/riichi.jsonl" gap_cut | tee "$out/gap_cut.txt"
+          python3 -I scripts/river/reads.py "$out/riichi.jsonl" shape_counts single single_drop | tee "$out/single_report.txt"
           python3 -I scripts/river/lift_table.py "$out/riichi.jsonl" "$out/lift.csv"
           python3 -I scripts/river/lift_top.py order "$out/lift.csv" 全リーチ 全部 500 | tee "$out/order_effects.txt"
           echo "===== lift.csv ====="
@@ -222,4 +223,5 @@ jobs:
             ${{ runner.temp }}/river/gap_report.txt
             ${{ runner.temp }}/river/gap_cut.txt
             ${{ runner.temp }}/river/order_effects.txt
+            ${{ runner.temp }}/river/single_report.txt
           retention-days: 30
